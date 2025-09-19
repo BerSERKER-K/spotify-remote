@@ -1,0 +1,163 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>My Spotify Remote</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <style>
+    html,body {margin:0;padding:0;background:#000;color:#fff;font-family:-apple-system,system-ui,Segoe UI,Arial}
+    .wrap {max-width:520px;margin:0 auto;padding:16px}
+    h1 {font-size:22px;margin:12px 0 6px}
+    .row {display:flex;gap:10px;flex-wrap:wrap;margin:10px 0}
+    button,select {flex:1;min-width:120px;padding:14px;border:0;border-radius:12px;font-size:16px}
+    button {cursor:pointer}
+    .play {background:#1DB954;color:#000}
+    .sec  {background:#202020;color:#fff}
+    .card {display:flex;gap:12px;align-items:center;background:#111;border-radius:12px;padding:12px}
+    img.cover {width:64px;height:64px;border-radius:8px;object-fit:cover}
+    .pl-grid {display:grid;grid-template-columns:repeat(2, 1fr);gap:12px}
+    .pl {background:#111;border-radius:12px;padding:10px;text-align:center}
+    .pl img {width:100%;aspect-ratio:1/1;object-fit:cover;border-radius:8px}
+    .pl-title {margin-top:8px;font-size:14px;line-height:1.2;height:34px;overflow:hidden}
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Spotify Remote 🎚️</h1>
+  <div id="auth" class="row">
+    <button class="play" id="login">Login with Spotify</button>
+    <button class="sec" id="logout">Logout</button>
+  </div>
+
+  <div id="now" class="card" style="display:none">
+    <img class="cover" id="cover" src="" alt="">
+    <div style="flex:1">
+      <div id="title">—</div>
+      <small id="artist">—</small><br>
+      <small id="device">Device: —</small>
+    </div>
+    <div id="progress">0:00 / 0:00</div>
+  </div>
+
+  <div class="row">
+    <button class="play" id="play">▶️ Play</button>
+    <button class="sec" id="pause">⏸️ Pause</button>
+  </div>
+  <div class="row">
+    <button class="sec" id="prev">⏮️ Prev</button>
+    <button class="sec" id="next">⏭️ Next</button>
+  </div>
+  <div class="row">
+    <button class="sec" id="vdown">🔉 - Vol</button>
+    <button class="sec" id="vup">🔊 + Vol</button>
+  </div>
+
+  <div class="card" style="margin:12px 0; align-items:center">
+    <div style="flex:1">
+      <div style="margin-bottom:6px">Cihaz seç:</div>
+      <select id="devices"></select>
+    </div>
+    <button class="sec" id="loadDevices">🔎 Tara</button>
+  </div>
+
+  <h1 style="margin-top:18px">Playlist’lerim</h1>
+  <div id="pl" class="pl-grid"></div>
+  <button class="sec" id="morePl" style="display:none">Daha fazla yükle</button>
+</div>
+
+<script>
+const CLIENT_ID = "SPOTIFY_CLIENT_IDIN";  // Spotify Developer -> Client ID
+const REDIRECT_URI = "https://kullaniciadi.github.io/spotify-remote/"; // GitHub Pages URL
+
+const SCOPES = [
+  "user-read-playback-state",
+  "user-modify-playback-state",
+  "user-read-currently-playing",
+  "playlist-read-private",
+  "playlist-read-collaborative"
+].join(' ');
+
+// PKCE helpers
+const pkce = {
+  randomString(len=64){
+    const s='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~';
+    let out=''; for(let i=0;i<len;i++) out += s[Math.floor(Math.random()*s.length)];
+    return out;
+  },
+  async challenge(verifier){
+    const data = new TextEncoder().encode(verifier);
+    const digest = await crypto.subtle.digest('SHA-256', data);
+    return btoa(String.fromCharCode(...new Uint8Array(digest)))
+      .replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+  }
+};
+
+function setToken(t){ localStorage.setItem('sp_token', JSON.stringify(t)); }
+function getToken(){ try { return JSON.parse(localStorage.getItem('sp_token')||'null'); } catch { return null; } }
+function clearToken(){ localStorage.removeItem('sp_token'); }
+
+async function authorize(){
+  const verifier = pkce.randomString(64);
+  localStorage.setItem('verifier', verifier);
+  const challenge = await pkce.challenge(verifier);
+  const q = new URLSearchParams({
+    client_id: CLIENT_ID,
+    response_type: 'code',
+    redirect_uri: REDIRECT_URI,
+    code_challenge_method: 'S256',
+    code_challenge: challenge,
+    scope: SCOPES
+  });
+  location.href = `https://accounts.spotify.com/authorize?${q.toString()}`;
+}
+
+async function postToken(params){
+  const res = await fetch('https://accounts.spotify.com/api/token', {
+    method:'POST',
+    headers:{'Content-Type':'application/x-www-form-urlencoded'},
+    body: new URLSearchParams(params)
+  });
+  const data = await res.json();
+  data.obtained_at = Date.now();
+  setToken(data);
+}
+
+async function handleAuthCode(){
+  const qs = new URLSearchParams(location.search);
+  const code = qs.get('code');
+  if(!code) return;
+  const verifier = localStorage.getItem('verifier');
+  await postToken({
+    client_id: CLIENT_ID,
+    grant_type: 'authorization_code',
+    code,
+    redirect_uri: REDIRECT_URI,
+    code_verifier: verifier
+  });
+  history.replaceState({}, '', REDIRECT_URI);
+}
+
+async function withAuth(run){
+  let t = getToken();
+  return run(t.access_token);
+}
+
+async function api(path, method='GET', body=null){
+  return withAuth(async (token)=>{
+    const res = await fetch(`https://api.spotify.com/v1${path}`, {
+      method,
+      headers:{'Authorization':`Bearer ${token}`, 'Content-Type':'application/json'},
+      body: body?JSON.stringify(body):null
+    });
+    if(res.status===204) return null;
+    return res.json();
+  });
+}
+
+document.getElementById('login').onclick = authorize;
+document.getElementById('logout').onclick = ()=>{ clearToken(); location.href = REDIRECT_URI; };
+
+(async ()=>{ await handleAuthCode(); })();
+</script>
+</body>
+</html>
